@@ -259,6 +259,13 @@ pub async fn tune_surround_profile(
     with_proxy(&link, move |p| p.tune_surround_profile(&name, spatial_cues, reflections, ambience, decay_ms)).await
 }
 
+/// Sets the headset output's volume (0 to 150) and returns what it reads back as.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_volume(link: Shared<'_>, percent: u32) -> Result<u32> {
+    with_proxy(&link, move |p| p.set_volume(percent)).await
+}
+
 /// The curve of `profile` under `correction`, in dB at each of
 /// `InfoDto::eq_frequencies`.
 #[tauri::command]

@@ -26,7 +26,8 @@ the app, widget and CLI talk to it over D-Bus. No Windows or vendor software nee
 - Set sidetone (hearing your own voice): **Off**, **Low**, **Mid** or **High**
 - Turn the lights on or off
 - Set colours, brightness and animation for the logo and ring lighting (RGB works, but is still under development; see below)
-- Equalizer: JBL headset tuning and 19 sound profiles
+- Equalizer: JBL headset tuning (Quantum 810) and 19 sound profiles, on any listed headset
+- Volume, with a boost up to 150%
 - Virtual 7.1 surround sound
 
 Auto-off timer and hardware volume aren't supported over the dongle.
@@ -81,7 +82,7 @@ Auto-off timer and hardware volume aren't supported over the dongle.
 | Quantum 650X Wireless for Xbox | `0ecb:213b` `0ecb:213d` | Mid-range | ⚪ | ⚪ | ⚪ | ⚪ | ⚪ | ⚪ |
 | Quantum 50C | `0ecb:2112` | Wired | ⚪ | ⚪ | ⚪ | ⚪ | ⚪ | ⚪ |
 | Quantum 300 | `0ecb:1f52` | Wired | ⚪ | ⚪ | ⚪ | ⚪ | ⚪ | ⚪ |
-| Quantum 400 | `0ecb:1f4c` `0ecb:2039` `0ecb:20ee` | Wired | ⚪ | ⚪ | ⚪ | ⚪ | ⚪ | ⚪ |
+| Quantum 400 | `0ecb:1f4c` `0ecb:2039` `0ecb:20ee` | Wired | 🟢 Mic, dial, lights, serial and firmware answer; being wired, it has no battery or wireless link. (issue #4) | ➖ (JBL's app has none for it) | 🟢 (issue #4) | ⚪ Up to 0.5.0, colours only showed after a replug, and mixed ones wrong (orange as red). 0.5.1 sends colours as picked and never asks for reports the 400 doesn't have; not tried since. | ⚪ Up to 0.5.0, colours only showed after a replug, and mixed ones wrong (orange as red). 0.5.1 sends colours as picked and never asks for reports the 400 doesn't have; not tried since. | 🟢 Worked once QuantumEngine was chosen as the output by hand. Since 0.5.0 it attaches on its own, with no 810 tuning; not tried since. (issue #4) |
 | Quantum TWS | `0ecb:208a` `0ecb:209b` | Earbuds | not a headset | — | — | — | — | — |
 | Quantum TWS Air | `0ecb:20be` | Earbuds | not a headset | — | — | — | — | — |
 | Quantum Stream | `0ecb:205f` | Microphone | not a headset | — | — | — | — | — |
@@ -89,7 +90,7 @@ Auto-off timer and hardware volume aren't supported over the dongle.
 | Quantum Stream Talk | `0ecb:20af` | Microphone | not a headset | — | — | — | — | — |
 | Quantum Stream Wireless | `0ecb:20ed` | Microphone | not a headset | — | — | — | — | — |
 
-✅ verified by the project · 🟢 reported working · 🟡 works, with a catch · ⚪ untested · ❌ doesn't work
+✅ verified by the project · 🟢 reported working · 🟡 works, with a catch · ⚪ untested · ❌ doesn't work · ➖ not on this model
 <!-- models:end -->
 
 Own a model that isn't verified? Run the check in the window's **Device** tab

@@ -44,6 +44,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::play_surround_speaker_test,
             commands::set_surround_profile,
             commands::tune_surround_profile,
+            commands::set_volume,
             commands::probe_unverified,
             commands::set_unverified,
             commands::grant_unverified_access,

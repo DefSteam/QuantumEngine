@@ -40,9 +40,15 @@ PlasmoidItem {
     property string modelName: ""
     property string modelKind: ""
     property bool modelVerified: true
+    // A USB-wired model (Quantum 400): no battery or noise control.
+    property bool modelWired: false
     // Why the last status read failed, shown in place of the controls.
     property string statusError: ""
     property int battery: 0
+    // The headset output's volume in percent, or -1 while there is none (an
+    // older service reports no volume). Past 100 is a boost that can distort.
+    property int volumePercent: -1
+    property bool volumeDragging: false
     property string anc: "off"
     property bool lightsOn: false
 
@@ -67,7 +73,7 @@ PlasmoidItem {
 
     readonly property bool serviceUp: link !== "" && statusError === ""
     readonly property bool ready: link === "ready" && statusError === ""
-    readonly property bool batteryLow: ready && battery <= lowBattery
+    readonly property bool batteryLow: ready && !modelWired && battery <= lowBattery
 
     function statusText() {
         if (statusError !== "") {
@@ -116,6 +122,14 @@ PlasmoidItem {
         runSet(`quantumenginectl lights ${on ? "on" : "off"}`);
     }
 
+    function setVolume(percent) {
+        if (busy) {
+            return;
+        }
+        volumePercent = percent;
+        runSet(`quantumenginectl volume ${percent}`);
+    }
+
     function setEqEnabled(on) {
         if (busy) {
             return;
@@ -153,7 +167,8 @@ PlasmoidItem {
     toolTipSubText: {
         const eq = eqSupported ? ` · EQ ${eqEnabled ? eqProfile : "off"}` : "";
         const update = updateVersion !== "" ? `\nUpdate ${updateVersion} available` : "";
-        return (ready ? `Battery ${battery}% · ANC ${ancLabel(anc)} · Lights ${lightsOn ? "on" : "off"}${eq}` : statusText()) + update;
+        const power = modelWired ? "Wired" : `Battery ${battery}% · ANC ${ancLabel(anc)}`;
+        return (ready ? `${power} · Lights ${lightsOn ? "on" : "off"}${eq}` : statusText()) + update;
     }
 
     function ancLabel(mode) {
@@ -189,12 +204,16 @@ PlasmoidItem {
                     root.modelName = s.model ? s.model.name : "";
                     root.modelKind = s.model ? s.model.kind : "";
                     root.modelVerified = s.model ? s.model.verified : true;
+                    root.modelWired = s.model ? s.model.family === "wired" : false;
                     root.battery = s.battery_percent;
                     // Don't let a poll that raced a command overwrite the
                     // optimistic value before that command has answered.
                     if (!root.busy) {
                         root.anc = s.anc;
                         root.lightsOn = s.lights_on;
+                        if (!root.volumeDragging) {
+                            root.volumePercent = s.volume ? s.volume.percent : -1;
+                        }
                     }
                     root.eqSupported = s.eq !== undefined;
                     if (root.eqSupported) {
@@ -275,7 +294,7 @@ PlasmoidItem {
             }
 
             PlasmaComponents3.Label {
-                visible: root.ready && !compact.vertical
+                visible: root.ready && !root.modelWired && !compact.vertical
                 text: `${root.battery}%`
                 color: root.batteryLow ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
             }
@@ -380,7 +399,7 @@ PlasmoidItem {
 
         // Battery.
         RowLayout {
-            visible: root.ready
+            visible: root.ready && !root.modelWired
             Layout.fillWidth: true
             Layout.column: 0
             Layout.row: root.firstControlRow
@@ -423,7 +442,7 @@ PlasmoidItem {
 
         // Noise control: one of three, always exactly one selected.
         ColumnLayout {
-            visible: root.ready
+            visible: root.ready && !root.modelWired
             Layout.fillWidth: true
             Layout.column: root.wideLayout ? 1 : 0
             Layout.row: root.wideLayout ? root.firstControlRow : root.firstControlRow + 1
@@ -533,6 +552,58 @@ PlasmoidItem {
                 text: root.statusText()
                 wrapMode: Text.WordWrap
                 opacity: 0.7
+            }
+        }
+
+        // Volume: the headset output's, with a boost past 100%.
+        ColumnLayout {
+            visible: root.serviceUp && root.volumePercent >= 0
+            Layout.fillWidth: true
+            Layout.column: 0
+            Layout.row: root.firstControlRow + (root.wideLayout ? 1 : 4)
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+            Layout.rightMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+
+                Kirigami.Icon {
+                    source: "audio-volume-high-symbolic"
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+                }
+
+                PlasmaComponents3.Label {
+                    Layout.fillWidth: true
+                    text: "Volume"
+                    font.bold: true
+                }
+
+                PlasmaComponents3.Label {
+                    text: root.volumePercent > 100 ? `${root.volumePercent}% boost` : `${root.volumePercent}%`
+                    color: root.volumePercent > 100 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+                }
+            }
+
+            PlasmaComponents3.Slider {
+                Layout.fillWidth: true
+                from: 0
+                to: 150
+                stepSize: 1
+                value: root.volumePercent
+                enabled: !root.busy
+                onMoved: root.volumePercent = Math.round(value)
+                onPressedChanged: {
+                    root.volumeDragging = pressed;
+                    if (!pressed) {
+                        root.setVolume(Math.round(value));
+                        // Dragging replaced the binding with a fixed value;
+                        // restore it so later reads keep the slider in sync.
+                        value = Qt.binding(() => root.volumePercent);
+                    }
+                }
             }
         }
 

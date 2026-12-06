@@ -47,6 +47,7 @@ const LABELS: Record<string, string> = {
   caveat: "Works, with a catch",
   untested: "Untested",
   broken: "Doesn't work",
+  absent: "Not on this model",
 };
 const FEATURES: [string, string][] = [
   ["reads", "Battery and status"],
@@ -69,6 +70,7 @@ const Q810: ModelDto = {
   kind: "headset",
   verified: true,
   zones: ["logo", "ring"],
+  eqTuning: true,
   features: features(Object.fromEntries(FEATURES.map(([id]) => [id, ["verified", "", "tested by the project"]]))),
 };
 const Q800: ModelDto = {
@@ -78,12 +80,30 @@ const Q800: ModelDto = {
   kind: "headset",
   verified: false,
   zones: ["logo", "ring"],
+  eqTuning: false,
   features: features({
     reads: ["reported", "Every read answers; it reports no serial number.", "issue #2"],
     anc: ["caveat", "Only with the mic boom raised; with it down the headset plays an error tone.", "issue #2"],
     sidetone: ["reported", "", "issue #2"],
     lights: ["reported", "", "issue #2"],
     lighting: ["untested", "Rebuilt in 0.4.5 to work the way JBL's own app drives the 800; not tried yet."],
+  }),
+};
+const Q400: ModelDto = {
+  id: "0ecb:20ee",
+  name: "JBL Quantum 400",
+  family: "Wired",
+  kind: "headset",
+  verified: false,
+  zones: ["logo"],
+  eqTuning: false,
+  features: features({
+    reads: ["reported", "Mic, dial, lights, serial and firmware answer; being wired, it has no battery or wireless link.", "issue #4"],
+    anc: ["absent", "", "JBL's app has none for it"],
+    sidetone: ["reported", "", "issue #4"],
+    lights: ["untested", "Up to 0.5.0, colours only showed after a replug, and mixed ones wrong (orange as red). 0.5.1 sends colours as picked and never asks for reports the 400 doesn't have; not tried since."],
+    lighting: ["untested", "Up to 0.5.0, colours only showed after a replug, and mixed ones wrong (orange as red). 0.5.1 sends colours as picked and never asks for reports the 400 doesn't have; not tried since."],
+    eq: ["reported", "Worked once QuantumEngine was chosen as the output by hand. Since 0.5.0 it attaches on its own, with no 810 tuning; not tried since.", "issue #4"],
   }),
 };
 const STREAM: ModelDto = {
@@ -93,12 +113,15 @@ const STREAM: ModelDto = {
   kind: "microphone",
   verified: false,
   zones: [],
+  eqTuning: false,
   features: [],
 };
 
 function scenarioState(scenario: string): StateDto {
   const unverified = scenario.startsWith("unverified");
-  const using = scenario === "unverifiedUse";
+  // `unverifiedWired`: a Quantum 400 in use, which has no battery or noise control.
+  const wired = scenario === "unverifiedWired";
+  const using = scenario === "unverifiedUse" || wired;
   const ready = !["off", "nodongle", "noaccess", "down"].includes(scenario) && (!unverified || using);
   return {
     service: scenario === "down" ? "down" : "up",
@@ -151,20 +174,21 @@ function scenarioState(scenario: string): StateDto {
       }),
       status: "",
     },
-    model: ready ? (using ? Q800 : Q810) : null,
+    volume: { available: ready || scenario === "update", percent: 85 },
     unverified:
       scenario === "unverifiedMic"
         ? { id: "0ecb:205f", name: "JBL Quantum Stream", access: "", inUse: false, allowed: [], model: STREAM }
         : unverified
           ? {
-              id: "0ecb:203e",
-              name: "JBL Quantum 800",
+              id: wired ? "0ecb:20ee" : "0ecb:203e",
+              name: wired ? "JBL Quantum 400" : "JBL Quantum 800",
               access: scenario === "unverifiedAccess" ? "cannot open /dev/hidraw3: Permission denied (os error 13)" : "",
               inUse: using,
-              allowed: using ? ["anc"] : [],
-              model: Q800,
+              allowed: wired ? ["sidetone", "lights"] : using ? ["anc"] : [],
+              model: wired ? Q400 : Q800,
             }
           : { id: "", name: "", access: "", inUse: false, allowed: [], model: null },
+    model: ready ? (wired ? Q400 : using ? Q800 : Q810) : null,
     update: {
       serviceVersion: scenario === "outdated" ? "" : "0.3.0",
       available: scenario === "update" ? "0.3.1" : "",
@@ -258,6 +282,9 @@ export function installMock(scenario: string) {
         case "set_eq_correction":
           await change((s) => (s.eq.correction = a.correction as string), 200);
           return a.correction;
+        case "set_volume":
+          await change((s) => (s.volume.percent = a.percent as number), 120);
+          return a.percent;
         case "set_surround_enabled":
           await change((s) => (s.surround.enabled = a.enabled as boolean), 500);
           return a.enabled;

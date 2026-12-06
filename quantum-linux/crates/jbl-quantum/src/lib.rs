@@ -108,17 +108,21 @@ const LIGHTING_PACKET_GAP: Duration = Duration::from_millis(20);
 /// An animation cycle is ten segments; each key frame starts on one.
 const SEGMENTS: usize = 10;
 
-/// What one screen colour channel, scaled by `brightness` (0-100), drives
-/// the LED at. Colours are picked as sRGB, where a byte of 40 is about 2% of
-/// the light, but the headset takes each byte as LED power, where 40 is 16%:
-/// sent as they are, a red like `#ef2929` lights green and blue enough to
-/// look pink. So the channel is dimmed as it would be on screen, then
-/// decoded to linear light; 0 and 255 stay as they are. Dimming the power
-/// instead barely shows: half the power looks nearly as bright.
+/// What one colour channel is sent as: the byte itself, the way JBL's own
+/// presets send theirs (its orange for the Quantum 400 is 255, 127, 0), scaled
+/// by `brightness` (0-100). Every channel is scaled by the same amount, so a
+/// dimmed colour keeps its hue; the amount follows a gamma curve because half
+/// the power looks nearly as bright as all of it.
+///
+/// Colours used to be converted from screen values to LED power first. That
+/// crushed the weaker channel of any mixed colour (orange sent as red, a
+/// violet logo as blue) and is gone (issue #4).
 fn led_drive(channel: u8, brightness: u8) -> u8 {
-    let c = channel as f32 / 255.0 * brightness as f32 / 100.0;
-    let linear = if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-    (linear * 255.0).round() as u8
+    if brightness >= 100 {
+        return channel;
+    }
+    let scale = (brightness as f32 / 100.0).powf(2.2);
+    (channel as f32 * scale).round() as u8
 }
 
 /// The animation byte for a speed. The headset reads it as a period, so a
@@ -209,7 +213,7 @@ pub struct ZoneLighting {
     /// How fast the animation runs, 0-100, higher being faster. JBL's
     /// software offers 25, 50, 75 and 100; anything below 25 runs as 25.
     pub speed: u8,
-    /// 1..=[`MAX_SLOTS`] colours, as sRGB on screen: they are converted to LED power when sent.
+    /// 1..=[`MAX_SLOTS`] colours, sent as their bytes.
     pub palette: Vec<Colour>,
     pub effect: Effect,
 }
@@ -221,6 +225,9 @@ pub struct Headset {
     /// something else. Handed out by `next_event*` before new ones.
     pending: Mutex<VecDeque<Event>>,
     simulated: bool,
+    /// A USB-wired model (see [`models::Family::Wired`]): no wireless link,
+    /// battery or noise control, and on whenever it is plugged in.
+    wired: bool,
 }
 
 /// The environment variable that switches [`Headset::open_first`] to a
@@ -265,6 +272,7 @@ impl Headset {
             hid: Box::new(hidraw::Hidraw::open(&node.path)?),
             pending: Mutex::new(VecDeque::new()),
             simulated: false,
+            wired: models::lookup(node.vendor_id, node.product_id).is_some_and(|m| m.family == models::Family::Wired),
         })
     }
 
@@ -276,6 +284,7 @@ impl Headset {
             hid: Box::new(sim::SimTransport::new()),
             pending: Mutex::new(VecDeque::new()),
             simulated: true,
+            wired: false,
         }
     }
 
@@ -286,12 +295,19 @@ impl Headset {
             hid: Box::new(sim::SimTransport::new_disconnected()),
             pending: Mutex::new(VecDeque::new()),
             simulated: true,
+            wired: false,
         }
     }
 
     /// Whether this is a simulated headset rather than real hardware.
     pub fn is_simulated(&self) -> bool {
         self.simulated
+    }
+
+    /// Whether this is a USB-wired model, which has no wireless link,
+    /// battery or noise control to read.
+    pub fn is_wired(&self) -> bool {
+        self.wired
     }
 
     /// Raw `GET_REPORT(Feature)`, for diagnostics and for reports this crate
@@ -332,8 +348,12 @@ impl Headset {
 
     /// Whether the headset itself is switched on and linked to the dongle.
     /// The dongle answers regardless, so this is the headset's state, not the
-    /// dongle's.
+    /// dongle's. A wired model has no link to report (JBL's app reads none
+    /// for the Quantum 400) and is on whenever it is plugged in.
     pub fn connected(&self) -> Result<bool> {
+        if self.wired {
+            return Ok(true);
+        }
         Ok(self.read_u8(feature::CONNECTION)? != 0)
     }
 
@@ -445,6 +465,18 @@ impl Headset {
     /// not.
     pub fn set_lights_confirmed(&self, on: bool, timeout: Duration) -> Result<bool> {
         self.require_connected()?;
+        if self.wired {
+            // Written once, as JBL's app does, and read back: switching a
+            // wired model to the state it is already in may send no event,
+            // and resending until one comes would repeat the write for the
+            // whole timeout.
+            self.set_lights(on)?;
+            std::thread::sleep(LIGHTING_PACKET_GAP);
+            return match self.lights_on()? {
+                now if now == on => Ok(on),
+                _ => Err(Error::Timeout(format!("lights did not switch {}", if on { "on" } else { "off" }))),
+            };
+        }
         let deadline = Instant::now() + timeout;
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             self.set_lights(on)?;
@@ -531,21 +563,38 @@ impl Headset {
         }])
     }
 
-    /// Like [`Headset::set_lighting`] for several zones at once, with a single
-    /// off/on cycle instead of one per zone.
+    /// Like [`Headset::set_lighting`] for several zones at once, switching
+    /// the lights once instead of once per zone.
     pub fn set_lighting_zones(&self, zones: &[ZoneLighting]) -> Result<()> {
         for z in zones {
             validate_lighting(z.brightness, z.speed, &z.palette)?;
         }
+        if self.wired {
+            // A wired Quantum 400 (issue #4) is sent only what it needs, once:
+            // the lights on if they are off, then the frames. Switching its
+            // lights off and on around them, as the 810 is, left it dark or
+            // showing a frozen first colour until it was replugged, while the
+            // frames alone, as a plain script sends them, showed live.
+            if !self.lights_on()? {
+                self.set_lights_confirmed(true, CONFIRM_TIMEOUT)?;
+            }
+            return self.send_lighting_packets(zones);
+        }
+        // The 810 takes the frames while its lights are off.
         self.set_lights_confirmed(false, CONFIRM_TIMEOUT)?;
         std::thread::sleep(LIGHTS_SETTLE);
+        self.send_lighting_packets(zones)?;
+        self.set_lights_confirmed(true, CONFIRM_TIMEOUT).map(|_| ())
+    }
+
+    fn send_lighting_packets(&self, zones: &[ZoneLighting]) -> Result<()> {
         for z in zones {
             for packet in lighting_packets(z) {
                 self.hid.set_feature(&packet)?;
                 std::thread::sleep(LIGHTING_PACKET_GAP);
             }
         }
-        self.set_lights_confirmed(true, CONFIRM_TIMEOUT).map(|_| ())
+        Ok(())
     }
 
     /// Block until the device pushes an event.
@@ -847,7 +896,7 @@ mod tests {
         let p = lighting_packets(&z);
         assert_eq!(p[0], [0x4C, 0x01, 75, 5]);
         assert_eq!(p[1], [0x4D, 0x01, 0, 0xff, 0, 0, 5, 0]);
-        assert_eq!(p[5], [0x4D, 0x01, 4, 55, 128, 255, 5, 8]);
+        assert_eq!(p[5], [0x4D, 0x01, 4, 128, 188, 255, 5, 8]);
         // Start segments spread over the ten-segment cycle.
         let starts: Vec<u8> = p[1..].iter().map(|k| k[7]).collect();
         assert_eq!(starts, [0, 2, 4, 6, 8]);
@@ -866,13 +915,14 @@ mod tests {
             palette: vec![Colour::new(255, 188, 1)],
             effect: Effect::SOLID,
         };
-        // Half as bright to the eye is about a fifth of the power.
-        assert_eq!(lighting_packets(&z)[1][3..6], [55, 29, 0]);
+        // Half as bright to the eye is about a fifth of the power, and every
+        // channel gets the same share, so the hue stays.
+        assert_eq!(lighting_packets(&z)[1][3..6], [55, 41, 0]);
         let off = ZoneLighting { brightness: 0, ..z.clone() };
         assert_eq!(lighting_packets(&off)[1][3..6], [0, 0, 0]);
         // Animations go out undimmed, keeping their mix: violet stays violet.
         let breathing = ZoneLighting { brightness: 5, palette: vec![Colour::new(0x80, 0, 0xff)], effect: Effect::BREATHING, ..z };
-        assert_eq!(lighting_packets(&breathing)[1][3..6], [55, 0, 255]);
+        assert_eq!(lighting_packets(&breathing)[1][3..6], [128, 0, 255]);
     }
 
     #[test]
@@ -882,10 +932,78 @@ mod tests {
     }
 
     #[test]
-    fn screen_colours_become_led_power() {
-        // The washed-out reds: GTK's red barely lights green and blue.
-        assert_eq!([0xef, 0x29, 0x29].map(|c| led_drive(c, 100)), [220, 6, 6]);
-        assert_eq!((led_drive(0, 100), led_drive(255, 100)), (0, 255));
+    fn colours_are_sent_as_picked() {
+        // JBL's own orange for the Quantum 400 (issue #4). Converting it from
+        // screen values to LED power made it 255, 55, 0: red.
+        assert_eq!([255, 127, 0].map(|c| led_drive(c, 100)), [255, 127, 0]);
+        assert_eq!([0x80, 0, 0xff].map(|c| led_drive(c, 100)), [0x80, 0, 0xff]);
+    }
+
+    /// The simulator, noting which report each write went to.
+    struct Recorder {
+        inner: sim::SimTransport,
+        writes: std::sync::Arc<Mutex<Vec<(u8, u8)>>>,
+    }
+
+    impl Transport for Recorder {
+        fn get_feature(&self, report_id: u8, len: usize) -> std::io::Result<Vec<u8>> {
+            self.inner.get_feature(report_id, len)
+        }
+        fn get_feature_debug(&self, report_id: u8, len: usize) -> std::io::Result<(i32, Vec<u8>)> {
+            self.inner.get_feature_debug(report_id, len)
+        }
+        fn set_feature(&self, payload: &[u8]) -> std::io::Result<()> {
+            self.writes.lock().unwrap().push((payload[0], payload.get(1).copied().unwrap_or(0)));
+            self.inner.set_feature(payload)
+        }
+        fn read_report(&self) -> std::io::Result<Vec<u8>> {
+            self.inner.read_report()
+        }
+        fn read_report_timeout(&self, timeout: Duration) -> std::io::Result<Option<Vec<u8>>> {
+            self.inner.read_report_timeout(timeout)
+        }
+    }
+
+    #[test]
+    fn a_wired_model_gets_only_the_frames_it_needs() {
+        let writes = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let h = Headset {
+            hid: Box::new(Recorder { inner: sim::SimTransport::new(), writes: writes.clone() }),
+            pending: Mutex::new(VecDeque::new()),
+            simulated: true,
+            wired: true,
+        };
+        let reports = |w: &Mutex<Vec<(u8, u8)>>| w.lock().unwrap().iter().map(|(r, _)| *r).collect::<Vec<_>>();
+        h.set_lights_confirmed(true, CONFIRM_TIMEOUT).unwrap();
+        writes.lock().unwrap().clear();
+        h.set_lighting(Zone::Logo, 100, 50, &[Colour::new(255, 0, 0)], Effect::BREATHING).unwrap();
+        // Lights already on: just the animation and its frame, never switched.
+        assert_eq!(reports(&writes), [feature::LIGHT_CONFIG, feature::LIGHT_COLOUR], "{:?}", writes.lock().unwrap());
+        // Lights off: switched on once first, and not touched afterwards.
+        h.set_lights_confirmed(false, CONFIRM_TIMEOUT).unwrap();
+        writes.lock().unwrap().clear();
+        h.set_lighting(Zone::Logo, 100, 50, &[Colour::new(255, 0, 0)], Effect::BREATHING).unwrap();
+        assert_eq!(
+            reports(&writes),
+            [feature::LIGHTS, feature::LIGHT_CONFIG, feature::LIGHT_COLOUR],
+            "{:?}",
+            writes.lock().unwrap()
+        );
+        assert_eq!(writes.lock().unwrap()[0], (feature::LIGHTS, 1));
+        // The lights switch on its own is written once too, and read back.
+        writes.lock().unwrap().clear();
+        assert!(!h.set_lights_confirmed(false, CONFIRM_TIMEOUT).unwrap());
+        assert_eq!(*writes.lock().unwrap(), [(feature::LIGHTS, 0)]);
+    }
+
+    #[test]
+    fn a_wired_model_is_on_while_plugged_in() {
+        // The simulated dongle reports its headset off; a wired model has no
+        // link to ask about (the Quantum 400 doesn't answer 0x68 at all).
+        let mut h = Headset::open_simulated_disconnected();
+        assert!(!h.connected().unwrap());
+        h.wired = true;
+        assert!(h.connected().unwrap());
     }
 
     #[test]

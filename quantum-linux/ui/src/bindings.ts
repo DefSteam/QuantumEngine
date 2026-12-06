@@ -54,6 +54,8 @@ export const commands = {
 	playSurroundSpeakerTest: (speaker: string) => typedError<null, string>(__TAURI_INVOKE("play_surround_speaker_test", { speaker })),
 	setSurroundProfile: (name: string) => typedError<string, string>(__TAURI_INVOKE("set_surround_profile", { name })),
 	tuneSurroundProfile: (name: string, spatialCues: number, reflections: number, ambience: number, decayMs: number) => typedError<null, string>(__TAURI_INVOKE("tune_surround_profile", { name, spatialCues, reflections, ambience, decayMs })),
+	/**  Sets the headset output's volume (0 to 150) and returns what it reads back as. */
+	setVolume: (percent: number) => typedError<number, string>(__TAURI_INVOKE("set_volume", { percent })),
 	/**  Reads what an unverified model answers to, as text to paste into an issue. */
 	probeUnverified: () => typedError<string, string>(__TAURI_INVOKE("probe_unverified")),
 	/**  Chooses whether to use the unverified model, and which writes to allow. */
@@ -122,7 +124,7 @@ export type FeatureDto = {
 	/**  `"reads"` | `"anc"` | `"sidetone"` | `"lights"` | `"lighting"` | `"eq"`. */
 	id: string,
 	label: string,
-	/**  `"verified"` | `"reported"` | `"caveat"` | `"untested"` | `"broken"`. */
+	/**  `"verified"` | `"reported"` | `"caveat"` | `"untested"` | `"broken"` | `"absent"`. */
 	status: string,
 	statusLabel: string,
 	note: string,
@@ -190,6 +192,8 @@ export type ModelDto = {
 	verified: boolean,
 	/**  What lights up: any of `"logo"`, `"ring"`, `"notch"`. */
 	zones: string[],
+	/**  Whether the EQ has JBL's own headset correction for it. */
+	eqTuning: boolean,
 	/**  Empty for anything that isn't a headset. */
 	features: FeatureDto[],
 };
@@ -213,6 +217,7 @@ export type StateDto = {
 	headset: HeadsetDto,
 	eq: EqDto,
 	surround: SurroundDto,
+	volume: VolumeDto,
 	update: UpdateDto,
 	unverified: UnverifiedDto,
 	/**  The model being served, from QuantumEngine's catalogue, if it's listed. */
@@ -260,6 +265,14 @@ export type UpdateDto = {
 	busy: boolean,
 	/**  Whether the service checks GitHub once a day. */
 	checks: boolean,
+};
+
+/**  The headset output's volume, as the desktop's own slider shows it. */
+export type VolumeDto = {
+	/**  Whether a headset output was found to take the volume of. */
+	available: boolean,
+	/**  0 to 150. The part above 100 is a boost that can distort. */
+	percent: number,
 };
 
 /**

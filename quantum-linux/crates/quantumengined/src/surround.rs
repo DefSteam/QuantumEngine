@@ -29,7 +29,8 @@
 //! [`Command`]s, as with the EQ.
 
 use crate::brir;
-use crate::eq::{self, pipewire::HEADSET_GAME_OUTPUT, profiles::Correction};
+use crate::eq::{self, profiles::Correction};
+use crate::output;
 use crate::notifier::Notifier;
 use crate::pwgraph::{self, quoted, Graph};
 use crate::settings::{self, SurroundProfile};
@@ -417,9 +418,10 @@ impl Worker {
         }
         let was_default = pwgraph::default_sink()?.as_deref() == Some(NODE_NAME);
         if was_default {
-            // Clean up a remembered default left by an older QuantumEngine.
-            if let Some((id, _)) = pwgraph::find_node(|p| HEADSET_GAME_OUTPUT.matches(p) && p["media.class"] == "Audio/Sink")? {
-                pwgraph::set_default(id)?;
+            // WirePlumber would pick some output on its own once ours is
+            // gone; the headset is the one that was swapped out for it.
+            if let Some(headset) = output::find()? {
+                pwgraph::set_default(headset.node_id)?;
             }
         }
         Ok(())
@@ -529,7 +531,7 @@ fn check_profile(profile: &SurroundProfile) -> Result<(), String> {
 
 /// The node name of the headset's game output, if its dongle is plugged in.
 fn headset_sink() -> Result<Option<String>, String> {
-    Ok(pwgraph::find_node(|p| HEADSET_GAME_OUTPUT.matches(p) && p["media.class"] == "Audio/Sink")?.map(|(_, name)| name))
+    Ok(output::find()?.map(|o| o.node_name))
 }
 
 fn config(node_name: &str, target: &str, brir: &Path, initially_disabled: bool) -> String {
@@ -702,11 +704,14 @@ mod live_tests {
     #[ignore = "starts a real PipeWire filter in the current session"]
     fn graph_starts_with_eight_channels_and_goes_away() {
         let name = "quantumengine_surround_test";
-        let target = "quantumengine_surround_test_no_target";
+        let headset = output::find().unwrap().map(|o| o.node_name);
+        let (_, target) = pwgraph::find_node(|p| p["media.class"] == "Audio/Sink" && p["node.name"].as_str() != headset.as_deref())
+            .unwrap()
+            .expect("an audio output to play into");
         let azimuths: Vec<f64> = SPEAKERS.iter().map(|(_, az)| *az).collect();
         let wav = pwgraph::runtime_dir().join("quantumengine_surround_test_brir.wav");
         brir::write_wav(&wav, &brir::build(Path::new(HRTF), &azimuths, &SurroundProfile::default()).unwrap()).unwrap();
-        let graph = Graph::start(name, "the test surround filter", &config(name, target, &wav, false)).unwrap();
+        let graph = Graph::start(name, "the test surround filter", &config(name, &target, &wav, false)).unwrap();
         let found = pwgraph::find_node(|p| p["node.name"] == name && p["audio.channels"] == 8).unwrap();
         assert!(found.is_some(), "an 8-channel sink called {name}");
         drop(graph);

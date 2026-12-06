@@ -107,6 +107,8 @@ pub enum Status {
     Untested,
     /// Tried, and it doesn't work.
     Broken,
+    /// The model doesn't have it, e.g. noise control on a wired Quantum 400.
+    Absent,
 }
 
 impl Status {
@@ -117,6 +119,7 @@ impl Status {
             Status::Caveat => "caveat",
             Status::Untested => "untested",
             Status::Broken => "broken",
+            Status::Absent => "absent",
         }
     }
 
@@ -127,6 +130,7 @@ impl Status {
             Status::Caveat => "Works, with a catch",
             Status::Untested => "Untested",
             Status::Broken => "Doesn't work",
+            Status::Absent => "Not on this model",
         }
     }
 
@@ -137,6 +141,7 @@ impl Status {
             Status::Caveat => "🟡",
             Status::Untested => "⚪",
             Status::Broken => "❌",
+            Status::Absent => "➖",
         }
     }
 }
@@ -263,6 +268,16 @@ impl Model {
         self.features.is_some_and(|f| Feature::ALL.iter().all(|&x| f.get(x).status == Status::Verified))
     }
 
+    /// Whether the EQ has this headset's own correction to put under a sound
+    /// profile. Only the Quantum 810's is built in. JBL's own files give the
+    /// Quantum 400 and 800 none in stereo (every one of their stereo filters
+    /// is 0 dB), and a surround curve for each that is not built in yet (the
+    /// 400's differs between its ears), so they are left flat rather than
+    /// shaped for another headset.
+    pub fn has_eq_tuning(&self) -> bool {
+        self.ids.contains(&crate::PRODUCT_ID)
+    }
+
     /// The model name with JBL's prefix, e.g. `JBL Quantum 800`.
     pub fn full_name(&self) -> String {
         format!("JBL {}", self.name)
@@ -319,6 +334,37 @@ const QUANTUM_800: Features = Features {
     eq: Support::UNTESTED,
 };
 
+/// From realtoxicmaik's report on issue #4. Before 0.4.8 the app waited for
+/// a wireless link the 400 doesn't have, so nothing could be changed on it.
+const QUANTUM_400: Features = Features {
+    reads: Support::from(
+        Status::Reported,
+        "Mic, dial, lights, serial and firmware answer; being wired, it has no battery or wireless link.",
+        "issue #4",
+    ),
+    noise_control: Support::from(Status::Absent, "", "JBL's app has none for it"),
+    sidetone: Support::from(Status::Reported, "", "issue #4"),
+    // Colours only showed after a replug (issue #4). A plain script showing
+    // them live, but only after the script rather than QuantumEngine had last
+    // set them, points at something QuantumEngine did: 0.5.1 drops the colour
+    // conversion and stops asking for reports the 400 doesn't declare.
+    lights: Support::from(
+        Status::Untested,
+        "Up to 0.5.0, colours only showed after a replug, and mixed ones wrong (orange as red). 0.5.1 sends colours as picked and never asks for reports the 400 doesn't have; not tried since.",
+        "",
+    ),
+    lighting: Support::from(
+        Status::Untested,
+        "Up to 0.5.0, colours only showed after a replug, and mixed ones wrong (orange as red). 0.5.1 sends colours as picked and never asks for reports the 400 doesn't have; not tried since.",
+        "",
+    ),
+    eq: Support::from(
+        Status::Reported,
+        "Worked once QuantumEngine was chosen as the output by hand. Since 0.5.0 it attaches on its own, with no 810 tuning; not tried since.",
+        "issue #4",
+    ),
+};
+
 /// Every model, flagships first.
 pub static MODELS: &[Model] = &[
     Model { name: "Quantum 810 Wireless", family: Flagship, ids: &[0x2069], zones: LOGO_RING, features: Some(QUANTUM_810) },
@@ -355,7 +401,7 @@ pub static MODELS: &[Model] = &[
     Model { name: "Quantum 650X Wireless for Xbox", family: MidRange, ids: &[0x213B, 0x213D], zones: NONE, features: HEADSET },
     Model { name: "Quantum 50C", family: Wired, ids: &[0x2112], zones: NONE, features: HEADSET },
     Model { name: "Quantum 300", family: Wired, ids: &[0x1F52], zones: NONE, features: HEADSET },
-    Model { name: "Quantum 400", family: Wired, ids: &[0x1F4C, 0x2039, 0x20EE], zones: LOGO, features: HEADSET },
+    Model { name: "Quantum 400", family: Wired, ids: &[0x1F4C, 0x2039, 0x20EE], zones: LOGO, features: Some(QUANTUM_400) },
     Model { name: "Quantum TWS", family: Earbuds, ids: &[0x208A, 0x209B], zones: NONE, features: None },
     Model { name: "Quantum TWS Air", family: Earbuds, ids: &[0x20BE], zones: NONE, features: None },
     Model { name: "Quantum Stream", family: Microphone, ids: &[0x205F], zones: NONE, features: None },
@@ -392,7 +438,7 @@ pub fn markdown_table() -> String {
         out.push_str(&format!("| {} | {ids} | {} | {cells} |\n", m.name, m.family.label()));
     }
     out.push_str(
-        "\n✅ verified by the project · 🟢 reported working · 🟡 works, with a catch · ⚪ untested · ❌ doesn't work\n",
+        "\n✅ verified by the project · 🟢 reported working · 🟡 works, with a catch · ⚪ untested · ❌ doesn't work · ➖ not on this model\n",
     );
     out
 }
@@ -444,6 +490,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_the_810_has_headset_tuning_built_in() {
+        let tuned: Vec<_> = MODELS.iter().filter(|m| m.has_eq_tuning()).map(|m| m.name).collect();
+        assert_eq!(tuned, ["Quantum 810 Wireless"]);
+        // JBL's files give the 400 and 800 no stereo correction at all.
+        assert!(!lookup(VENDOR, 0x20EE).unwrap().has_eq_tuning());
+        assert!(!lookup(VENDOR, 0x203E).unwrap().has_eq_tuning());
     }
 
     #[test]

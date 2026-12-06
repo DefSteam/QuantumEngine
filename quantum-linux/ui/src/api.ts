@@ -51,6 +51,7 @@ export const api = {
   setSurroundProfile: (name: string) => unwrap(commands.setSurroundProfile(name)),
   tuneSurroundProfile: (name: string, profile: SurroundProfile) =>
     unwrap(commands.tuneSurroundProfile(name, profile.spatialCues, profile.reflections, profile.ambience, profile.decayMs)),
+  setVolume: (percent: number) => unwrap(commands.setVolume(percent)),
   probeUnverified: () => unwrap(commands.probeUnverified()),
   setUnverified: (inUse: boolean, allowed: string[]) => unwrap(commands.setUnverified(inUse, allowed)),
   grantUnverifiedAccess: () => unwrap(commands.grantUnverifiedAccess()),

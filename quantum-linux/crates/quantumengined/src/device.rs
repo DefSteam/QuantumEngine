@@ -233,16 +233,15 @@ fn find_unverified() -> Option<Found> {
     })
 }
 
-/// Opens the interface of an unverified model that answers the headset-link
-/// read, which is the least that makes it this protocol's control interface.
-/// Only reads are made. The error says what to tell the user.
+/// Opens the interface of an unverified model that speaks this protocol (see
+/// [`jbl_quantum::probe::is_control_interface`]). Only reads are made. The
+/// error says what to tell the user.
 fn open_best(nodes: &[HidrawNode]) -> Result<Headset, String> {
     let mut denied = None;
     for node in nodes {
         match Headset::open(node) {
             Ok(h) => {
-                let answers = h.probe().iter().any(|r| r.report == jbl_quantum::protocol::feature::CONNECTION && r.plausible());
-                if answers {
+                if h.speaks_protocol() {
                     return Ok(h);
                 }
             }
@@ -477,7 +476,7 @@ impl<F: Fn()> Worker<F> {
                 if now != connected {
                     connected = now;
                     self.refresh(h, connected)?;
-                } else if connected {
+                } else if connected && !h.is_wired() {
                     // Sidetone has no event. Reading it has no side effects.
                     match h.sidetone() {
                         Ok(sidetone) => self.update(|s| s.sidetone = Some(sidetone)),
@@ -495,12 +494,19 @@ impl<F: Fn()> Worker<F> {
     fn refresh(&self, h: &Headset, connected: bool) -> Result<(), Error> {
         if connected && self.loose.get() {
             // An unverified model need not answer everything; keep what it does.
-            let (battery, anc, sidetone) = (h.battery().ok(), h.anc().ok(), h.sidetone().ok());
+            // A wired one has no battery or noise control to ask about.
+            let wireless = !h.is_wired();
+            let battery = wireless.then(|| h.battery().ok()).flatten();
+            let anc = wireless.then(|| h.anc().ok()).flatten();
+            let sidetone = h.sidetone().ok();
             let (mic_active, dial, lights_on) = (h.mic_active().ok(), h.dial().ok(), h.lights_on().ok());
-            let (serial, firmware, device_name) = (h.serial().ok(), h.firmware().ok(), h.device_name().ok());
+            // The paired host's name (0x5B) is a wireless link's; a wired
+            // model's report descriptor doesn't declare it at all.
+            let device_name = wireless.then(|| h.device_name().ok()).flatten();
+            let (serial, firmware) = (h.serial().ok(), h.firmware().ok());
             let silent: Vec<&str> = [
-                ("battery", battery.is_none()),
-                ("noise control", anc.is_none()),
+                ("battery", wireless && battery.is_none()),
+                ("noise control", wireless && anc.is_none()),
                 ("sidetone", sidetone.is_none()),
                 ("microphone", mic_active.is_none()),
                 ("dial", dial.is_none()),
